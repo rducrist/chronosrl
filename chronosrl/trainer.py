@@ -6,6 +6,7 @@ import os
 
 os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
 
+import math
 import pickle
 import shutil
 import time
@@ -370,6 +371,30 @@ class Trainer:
             )
             return env_state, buffer_state
 
+        # Envs with a `coverage` method get the positions the critic trains on saved per epoch
+        coverage = getattr(self.train_env, "coverage", None)
+
+        @jax.jit
+        def state_coverage(buffer_state: dict[str, jax.Array]) -> jax.Array:
+            """Env coverage of the buffer, each row weighted by how often `sample` draws it."""
+            weights = self.replay_buffer.row_weights(buffer_state)
+            start = self.replay_buffer.columns["observation"]
+            # Row chunks keep the sliced observations small next to the whole buffer
+            size = math.gcd(self.replay_buffer.max_size, 1000)
+            out = jax.eval_shape(
+                coverage,
+                jax.ShapeDtypeStruct((size, self.nr_envs, self.state_dim), jnp.float32),
+                jax.ShapeDtypeStruct((size,), jnp.float32),
+            )
+
+            def chunk(total: jax.Array, row: jax.Array) -> tuple[jax.Array, None]:
+                rows = jax.lax.dynamic_slice_in_dim(buffer_state["data"], row, size, axis=0)
+                obs = rows[..., start : start + self.state_dim]
+                return total + coverage(obs, jax.lax.dynamic_slice_in_dim(weights, row, size)), None
+
+            rows = jnp.arange(0, self.replay_buffer.max_size, size)
+            return jax.lax.scan(chunk, jnp.zeros(out.shape, out.dtype), rows)[0]
+
         evaluate = jax.jit(self.evaluate)
         self.key, env_key, eval_key, prefill_key, train_key = jax.random.split(self.key, 5)
         env_state = jax.jit(self.train_env.reset)(jax.random.split(env_key, self.nr_envs))
@@ -438,6 +463,13 @@ class Trainer:
                     os.makedirs(checkpoint_dir, exist_ok=True)
                     shutil.copyfile(
                         model_path, os.path.join(checkpoint_dir, f"epoch_{completed:03d}.pkl")
+                    )
+                if coverage is not None:
+                    coverage_dir = os.path.join(self.run_path, "coverage")
+                    os.makedirs(coverage_dir, exist_ok=True)
+                    np.savez_compressed(
+                        os.path.join(coverage_dir, f"epoch_{completed:03d}.npz"),
+                        counts=np.asarray(state_coverage(carry[4])),
                     )
 
     def log(self, metrics: dict[str, float | jax.Array], step: int, epoch: int):

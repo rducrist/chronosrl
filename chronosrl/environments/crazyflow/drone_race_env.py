@@ -103,6 +103,46 @@ class DroneRaceEnv(DroneEnv):
         next_state = super().step(state, action)
         return next_state.replace(obs=self.add_gates(next_state.obs, next_state.task))
 
+    # The coverage box in the first gate's frame: along the normal, sideways, up. It reaches
+    # back to the level2 platform at about (-1.8, -1.05, -0.7) and down to the floor.
+    COVERAGE_LOW = (-2.2, -1.4, -0.8)  # m
+    COVERAGE_RESOLUTION = 0.025  # m
+    COVERAGE_SHAPE = (128, 96, 64)
+
+    def coverage(self, obs: jax.Array, weights: jax.Array) -> jax.Array:
+        """Weighted voxel counts of drone positions around the first gate in ``gate_order``.
+
+        Positions are taken in that gate's frame as seen in each observation, so gate noise
+        doesn't blur the counts: x along the normal, y sideways and z up, perpendicular to the
+        normal.
+
+        Args:
+            obs: ``(rows, envs, >= state_dim)`` observations.
+            weights: ``(rows,)`` weight of each row.
+
+        Returns:
+            The ``COVERAGE_SHAPE`` weighted counts; positions outside the box are dropped.
+        """
+        g = DroneEnv.state_dim + 6 * self.gate_sequence[0]
+        gate = jax.lax.dynamic_slice_in_dim(obs, g, 6, axis=-1)
+        normal = gate[..., 3:]
+        side = jnp.cross(jnp.array([0.0, 0.0, 1.0]), normal)
+        side = side / jnp.linalg.norm(side, axis=-1, keepdims=True)
+        up = jnp.cross(normal, side)
+        relative = obs[..., :3] - gate[..., :3]
+        local = jnp.stack([jnp.sum(relative * axis, -1) for axis in (normal, side, up)], -1)
+
+        shape = jnp.array(self.COVERAGE_SHAPE)
+        index = jnp.floor((local - jnp.array(self.COVERAGE_LOW)) / self.COVERAGE_RESOLUTION)
+        index = index.astype(jnp.int32)
+        inside = jnp.all((index >= 0) & (index < shape), axis=-1)
+        flat = jnp.ravel_multi_index(
+            tuple(jnp.moveaxis(index, -1, 0)), self.COVERAGE_SHAPE, mode="clip"
+        )
+        weight = jnp.where(inside, weights[:, None], 0.0)
+        counts = jnp.zeros(np.prod(self.COVERAGE_SHAPE)).at[flat.ravel()].add(weight.ravel())
+        return counts.reshape(self.COVERAGE_SHAPE)
+
     def policy_observation(self, obs: jax.Array) -> jax.Array:
         """Goals and gate centres relative to the drone, gate normals, rotation and velocities."""
         n, batch = DroneEnv.state_dim, obs.shape[:-1]

@@ -4,6 +4,7 @@ from typing import Any
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 from jax.flatten_util import ravel_pytree
 
 
@@ -31,6 +32,11 @@ class ReplayBuffer:
         # Transitions are stored as flat vectors; vmap over the (time, env) axes.
         self.flatten = jax.vmap(jax.vmap(lambda x: ravel_pytree(x)[0]))
         self.unflatten = jax.vmap(jax.vmap(unflatten))
+        # First column of each field in the flat layout, in ravel_pytree's leaf order
+        sizes = jax.tree_util.tree_leaves(jax.tree_util.tree_map(jnp.size, dummy_transition))
+        self.columns = jax.tree_util.tree_unflatten(
+            jax.tree_util.tree_structure(dummy_transition), np.cumsum([0] + sizes)[:-1].tolist()
+        )
         self.shape = (max_size, nr_envs, flat.shape[0])
         self.nr_envs = nr_envs
         self.max_size = max_size
@@ -59,6 +65,18 @@ class ReplayBuffer:
         position = buffer_state["position"] + roll
         data = jax.lax.dynamic_update_slice_in_dim(data, update, position, axis=0)
         return {"data": data, "position": position + update.shape[0]}
+
+    def row_weights(self, buffer_state: dict[str, jax.Array]) -> jax.Array:
+        """Number of window starts of `sample` whose window contains each row, shape (max_size,).
+
+        Proportional to how often a row is trained on; the same for every env.
+        """
+        row = jnp.arange(self.max_size)
+        last_start = jnp.maximum(0, buffer_state["position"] - self.window)
+        starts = jnp.minimum(row, last_start) - jnp.maximum(0, row - self.window + 1) + 1
+        return jnp.where(row < buffer_state["position"], jnp.maximum(starts, 0), 0).astype(
+            jnp.float32
+        )
 
     def sample(self, buffer_state: dict[str, jax.Array], key: jax.Array) -> dict[str, jax.Array]:
         """Sample windows of consecutive transitions, shaped (nr_windows, window, ...)."""
