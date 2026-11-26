@@ -6,6 +6,7 @@ from chronosrl.environments.jaxgcrl.ant_maze import AntMaze
 from chronosrl.environments.jaxgcrl.humanoid import Humanoid, HumanoidMaze
 from chronosrl.environments.jaxgcrl.manipulation.arm_push_easy import ArmPushEasy
 from chronosrl.environments.jaxgcrl.manipulation.arm_binpick_hard import ArmBinpickHard
+from chronosrl.environments.jaxgcrl.manipulation.arm_envs import ArmEnvs
 
 
 # brax 0.10.1 still calls mjx.ncon, which MuJoCo 3.2 removed
@@ -26,6 +27,15 @@ TASKS = {
 
 
 class EvalWrapper(envs.training.EvalWrapper):
+    def step(self, state, action):
+        # brax reads the episode length from info["steps"], which the arm envs zero on the step
+        # their episode ends (they autoreset inside step), so count the active steps instead
+        previous = state.info["eval_metrics"]
+        state = super().step(state, action)
+        episode_steps = previous.episode_steps + previous.active_episodes
+        state.info["eval_metrics"] = state.info["eval_metrics"].replace(episode_steps=episode_steps)
+        return state
+
     def evaluation_metrics(self, state):
         metrics = state.info["eval_metrics"]
         success = metrics.episode_metrics["success"]
@@ -43,6 +53,12 @@ def eval_config(config):
 
 def create_env(config):
     env_config = config.environment
-    train_env = envs.training.wrap(TASKS[env_config.name](env_config), episode_length=env_config.episode_length)
-    eval_env = EvalWrapper(envs.training.wrap(TASKS[env_config.name](eval_config(env_config)), episode_length=env_config.episode_length))
-    return train_env, eval_env
+    task = TASKS[env_config.name]
+    train_env, eval_env = task(env_config), task(eval_config(env_config))
+    if isinstance(train_env, ArmEnvs):
+        # The arm envs truncate and autoreset inside their own step
+        train_env, eval_env = envs.training.VmapWrapper(train_env), envs.training.VmapWrapper(eval_env)
+    else:
+        train_env = envs.training.wrap(train_env, episode_length=env_config.episode_length)
+        eval_env = envs.training.wrap(eval_env, episode_length=env_config.episode_length)
+    return train_env, EvalWrapper(eval_env)

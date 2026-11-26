@@ -51,7 +51,7 @@ def test_reset_distribution(env: ArmPushEasy) -> None:
     # the cubes are spawned within the noise scale
     assert jnp.all(jnp.abs(cube_xy - env.sys.init_q[:2]) <= env.cube_noise_scale + 1e-6)
     # goals should be randomized
-    assert jnp.std(goal[:, :2], axis=0).min() > 0.02
+    assert jnp.std(goal[:, 0, :2], axis=0).min() > 0.02
 
 
 @pytest.mark.parametrize(
@@ -60,8 +60,9 @@ def test_reset_distribution(env: ArmPushEasy) -> None:
 
 # test if goal actually completed
 def test_goal_completion(env, dist, expected):
-    obs, goal = jnp.zeros(env.observation_size), jnp.array([dist, 0.0, 0.0])
-    assert tuple(float(x) for x in env._compute_goal_completion(obs, goal)) == expected
+    cube, goal = jnp.zeros(3), jnp.array([dist, 0.0, 0.0])
+    metrics = env.success_metrics(cube, goal, jnp.array(True))
+    assert tuple(float(metrics[k]) for k in ("success", "success_easy", "success_hard")) == expected
 
 
 # test if rollout is stable 
