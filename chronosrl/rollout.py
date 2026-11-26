@@ -556,8 +556,13 @@ def main():
             break
     output = args.output or run / f"rollout{epoch_suffix(args)}_seed{args.seed}.html"
     output.parent.mkdir(parents=True, exist_ok=True)
-    # The viewer uses system.dt as the interval between saved rollout frames.
-    viewer_sys = jax.device_get(env.sys).replace(dt=1.0 / args.fps)
+    # The viewer uses the system timestep as the interval between saved rollout frames:
+    # system.dt in brax 0.10, system.opt.timestep in brax >= 0.14 (System is an mjx.Model).
+    system = jax.device_get(env.sys)
+    if hasattr(system, "dt"):
+        viewer_sys = system.replace(dt=1.0 / args.fps)
+    else:
+        viewer_sys = system.replace(opt=system.opt.replace(timestep=1.0 / args.fps))
     output.write_text(html.render(viewer_sys, states, height="100vh", colab=False))
     metrics = {
         "run": str(run),
