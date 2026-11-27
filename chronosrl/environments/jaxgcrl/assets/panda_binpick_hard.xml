@@ -165,6 +165,8 @@
                     <geom mesh="link7_6" rgba="0.25 0.25 0.25 1" class="visual"/>
                     <geom mesh="link7_7" rgba="1 1 1 1" class="visual"/>
                     <body name="hand" pos="0 0 0.107" quat="0.9238795 0 0 -0.3826834">
+                      <!-- Grasp point: centre of the finger pads (finger origin 0.0584 + pad centre 0.035) -->
+                      <site name="grasp" pos="0 0 0.0934"/>
                       <geom name="hand_geom" rgba="1 1 1 1" type="capsule" size="0.04 0.06" pos="0 0 0.035" quat="1 1 0 0" contype="0" conaffinity="0"/>
                       <body name="left_finger" pos="0 0 0.0584">
                         <inertial mass="0.015" pos="0 0 0" diaginertia="2.375e-6 2.375e-6 7.5e-7"/>

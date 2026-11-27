@@ -30,11 +30,10 @@ delta = false     # the arm actions target an offset from the current joint angl
 max_delta = 0.5   # with delta: an action of +-1 targets this fraction of the joint range away
 
 [environment.task]
-goal_radius = 0.1       # m, cube to goal, training and relabeling
+goal_radius = 0.1       # m, 6D [cube, grasp point] to goal, training and relabeling
 eval_goal_radius = 0.1  # m, eval and rollout only
 easy_goal_radius = 0.3  # m, success_easy metric
 hard_goal_radius = 0.03 # m, success_hard metric
-lift_height = 0.15      # m above the sampled cube spawn position
 
 # Arm joint angles (7) and finger offsets (2) at reset, start close to the blue bin
 [environment.spawn]

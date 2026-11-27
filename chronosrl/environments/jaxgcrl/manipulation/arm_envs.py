@@ -124,18 +124,18 @@ class ArmEnvs(PipelineEnv):
             action, arm_angles, delta_control=self.config.action.delta
         )
         pipeline_state = self.pipeline_step(state.pipeline_state, ctrl)
-        cube = pipeline_state.q[:3]
+        achieved = self.achieved_goal(pipeline_state)
 
-        # 2. Pop the first waypoint once the cube reaches it, padding with the last one.
+        # 2. Pop the first waypoint once it is reached, padding with the last one.
         goal, progress = state.info["goal"], state.info["goal_progress"]
-        passed = (jnp.linalg.norm(cube - goal[0]) < self.goal_radius) & (
+        passed = (jnp.linalg.norm(achieved - goal[0]) < self.goal_radius) & (
             progress < self.nr_waypoints
         )
         goal = jnp.where(passed, jnp.concatenate([goal[1:], goal[-1:]]), goal)
         progress = progress + passed
 
         # 3. Measured before autoreset, against the goal the cube was chasing.
-        metrics = self.success_metrics(cube, goal[-1], progress >= self.nr_waypoints)
+        metrics = self.success_metrics(achieved, goal[-1], progress >= self.nr_waypoints)
 
         # 4. Autoreset the episodes that ended (arm episodes only end on timeout)
         steps = state.info["steps"] + 1
@@ -170,11 +170,15 @@ class ArmEnvs(PipelineEnv):
             },
         )
 
+    def achieved_goal(self, pipeline_state: base.State) -> jax.Array:
+        """Part of the state the waypoints are compared with; the cube position by default."""
+        return pipeline_state.q[:3]
+
     def success_metrics(
-        self, cube: jax.Array, final_goal: jax.Array, sequence_done: jax.Array
+        self, achieved: jax.Array, final_goal: jax.Array, sequence_done: jax.Array
     ) -> dict:
-        """Cube within each radius of the last waypoint, counted once all waypoints are passed."""
-        dist = jnp.linalg.norm(cube - final_goal)
+        """Achieved goal within each radius of the last waypoint, once all waypoints are passed."""
+        dist = jnp.linalg.norm(achieved - final_goal)
         task = self.config.task
 
         def within(radius: float) -> jax.Array:
