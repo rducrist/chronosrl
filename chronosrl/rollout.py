@@ -558,11 +558,12 @@ def main():
     output.parent.mkdir(parents=True, exist_ok=True)
     # The viewer uses the system timestep as the interval between saved rollout frames:
     # system.dt in brax 0.10, system.opt.timestep in brax >= 0.14 (System is an mjx.Model).
+    # Frames are env steps, so env.dt plays them back in real time.
     system = jax.device_get(env.sys)
     if hasattr(system, "dt"):
-        viewer_sys = system.replace(dt=1.0 / args.fps)
+        viewer_sys = system.replace(dt=float(env.dt))
     else:
-        viewer_sys = system.replace(opt=system.opt.replace(timestep=1.0 / args.fps))
+        viewer_sys = system.replace(opt=system.opt.replace(timestep=float(env.dt)))
     output.write_text(html.render(viewer_sys, states, height="100vh", colab=False))
     metrics = {
         "run": str(run),
