@@ -71,7 +71,7 @@ class ArmPushEasy(ArmEnvs):
         updated_pipeline_state = pipeline_state.replace(qpos=updated_q)
         return updated_pipeline_state
 
-    def _get_obs(self, pipeline_state: base.State, goal: jax.Array) -> jax.Array:
+    def _get_obs(self, pipeline_state: base.State, goal: jax.Array, is_held: jax.Array) -> jax.Array:
         """Observation of the arm, cube and fingers with the goal appended.
 
         Observation space (17-dim)

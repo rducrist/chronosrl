@@ -97,12 +97,17 @@ class ArmEnvs(PipelineEnv):
         pipeline_state = self._update_goal_visualization(pipeline_state, goal)
         zero = jnp.zeros(())
 
+        is_held = jnp.zeros((), bool)
+
         return State(
             pipeline_state=pipeline_state,
-            obs=self._get_obs(pipeline_state, goal),
+            obs=self._get_obs(pipeline_state, goal, is_held),
             reward=zero,
             done=zero,
-            metrics={"success": zero, "success_easy": zero, "success_hard": zero},
+            metrics={
+                "success": zero, "success_easy": zero, "success_hard": zero,
+                "held": zero, "dropped": zero, "success_held": zero,
+            },
             info={
                 "rng": rng,  # split on every step for the autoreset
                 "seed": jnp.zeros((), jnp.int32),  # episode id, read by relabeling
@@ -110,6 +115,7 @@ class ArmEnvs(PipelineEnv):
                 "truncation": zero,
                 "goal": goal,
                 "goal_progress": jnp.zeros((), jnp.int32),
+                "is_held": is_held,
             },
         )
 
@@ -125,6 +131,7 @@ class ArmEnvs(PipelineEnv):
         )
         pipeline_state = self.pipeline_step(state.pipeline_state, ctrl)
         cube = pipeline_state.q[:3]
+        is_held, dropped = self._grip_state(pipeline_state, state.info["is_held"])
 
         # 2. Pop the first waypoint once the cube reaches it, padding with the last one.
         goal, progress = state.info["goal"], state.info["goal_progress"]
@@ -136,14 +143,21 @@ class ArmEnvs(PipelineEnv):
 
         # 3. Measured before autoreset, against the goal the cube was chasing.
         metrics = self.success_metrics(cube, goal[-1], progress >= self.nr_waypoints)
+        metrics = {
+            **metrics,
+            "held": is_held.astype(jnp.float32),
+            "dropped": dropped.astype(jnp.float32),
+            "success_held": metrics["success"] * is_held,
+        }
 
-        # 4. Autoreset the episodes that ended (arm episodes only end on timeout)
+        # 4. Autoreset the episodes that ended: timeout (truncation) or a drop (termination)
         steps = state.info["steps"] + 1
         truncated = steps >= self.episode_length
+        ended = truncated | dropped
         fresh = self.reset(reset_key)
 
         def where(new: jax.Array, old: jax.Array) -> jax.Array:
-            return jnp.where(truncated, new, old)
+            return jnp.where(ended, new, old)
 
         pipeline_state = self._update_goal_visualization(pipeline_state, goal)
         # Warp's contact buffers in _impl are shared by all envs and recomputed on every physics
@@ -153,20 +167,23 @@ class ArmEnvs(PipelineEnv):
             where, fresh.pipeline_state.replace(_impl=None), pipeline_state.replace(_impl=None)
         ).replace(_impl=impl)
         goal = where(fresh.info["goal"], goal)
+        is_held = jnp.where(ended, False, is_held)
 
         return state.replace(
             pipeline_state=pipeline_state,
-            obs=self._get_obs(pipeline_state, goal),
+            obs=self._get_obs(pipeline_state, goal, is_held),
             reward=jnp.zeros(()),  # the trainer reads this as a cost; none here
-            done=truncated.astype(jnp.float32),
+            done=ended.astype(jnp.float32),
             metrics=metrics,
             info={
                 "rng": rng,
-                "seed": state.info["seed"] + truncated,
-                "steps": jnp.where(truncated, 0, steps),
-                "truncation": truncated.astype(jnp.float32),
+                "seed": state.info["seed"] + ended,
+                "steps": jnp.where(ended, 0, steps),
+                # A drop on the last step is a termination, not a timeout
+                "truncation": (truncated & ~dropped).astype(jnp.float32),
                 "goal": goal,
-                "goal_progress": jnp.where(truncated, 0, progress),
+                "goal_progress": jnp.where(ended, 0, progress),
+                "is_held": is_held,
             },
         )
 
@@ -260,6 +277,12 @@ class ArmEnvs(PipelineEnv):
 
         return converted_action
 
+    def _grip_state(
+        self, pipeline_state: base.State, was_held: jax.Array
+    ) -> tuple[jax.Array, jax.Array]:
+        """(is_held, dropped) after this step. Only binpick terminates."""
+        return was_held, jnp.zeros((), bool)
+
     # Methods to be overridden by specific environments
     def _get_xml_path(self):
         raise NotImplementedError
@@ -288,7 +311,7 @@ class ArmEnvs(PipelineEnv):
     def _update_goal_visualization(self, pipeline_state: base.State, goal: jax.Array) -> base.State:
         raise NotImplementedError
 
-    def _get_obs(self, pipeline_state: base.State, goal: jax.Array) -> jax.Array:
+    def _get_obs(self, pipeline_state: base.State, goal: jax.Array, is_held: jax.Array) -> jax.Array:
         raise NotImplementedError
 
     def _get_arm_angles(self, pipeline_state: base.State) -> jax.Array:

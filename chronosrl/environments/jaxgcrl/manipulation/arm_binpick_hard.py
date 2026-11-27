@@ -33,9 +33,11 @@ class ArmBinpickHard(ArmEnvs):
 
         self.goal_indices = (0, 3)  # Cube position
         self.goal_radius = self.config.task.goal_radius  # Cube position
-        self.state_dim = 17
+        self.state_dim = 18
         self.nr_waypoints = 2
         self.lift_height = self.config.task.lift_height
+        self.latch_radius = self.config.task.latch_radius
+        self.drop_radius = self.config.task.drop_radius
 
         self.arm_noise_scale = self.config.spawn.arm_noise
         self.cube_noise_scale = self.config.spawn.cube_noise
@@ -73,13 +75,26 @@ class ArmBinpickHard(ArmEnvs):
         updated_pipeline_state = pipeline_state.replace(qpos=updated_q)
         return updated_pipeline_state
 
-    def _get_obs(self, pipeline_state: base.State, goal: jax.Array) -> jax.Array:
+    def _grip_state(
+        self, pipeline_state: base.State, was_held: jax.Array
+    ) -> tuple[jax.Array, jax.Array]:
+        """Latch is_held once the grasp point comes within latch_radius of the cube centre.
+
+        After latching, the cube counts as dropped once the grasp point is farther than
+        drop_radius, which ends the episode.
+        """
+        dist = jnp.linalg.norm(pipeline_state.site_xpos[0] - pipeline_state.q[:3])
+        is_held = was_held | (dist < self.latch_radius)
+        return is_held, is_held & (dist > self.drop_radius)
+
+    def _get_obs(self, pipeline_state: base.State, goal: jax.Array, is_held: jax.Array) -> jax.Array:
         """Observation of the arm, cube and fingers with the goal appended.
 
-        Observation space (17-dim)
+        Observation space (18-dim)
          - q_subset (10-dim): 3-dim cube position, 7-dim joint angles
          - End-effector (6-dim): position and velocity
          - Fingers (1-dim): finger distance
+         - is_held (1-dim): the latch, so the drop termination is Markov in the observation
         Note q is 23-dim: 7-dim cube position/angle, 7-dim goal marker position/angle, 7-dim joint
         angles, 2-dim finger offset
 
@@ -102,7 +117,12 @@ class ArmBinpickHard(ArmEnvs):
         finger_distance = jnp.linalg.norm(right_finger_x_pos - left_finger_x_pos)[None]
 
         return jnp.concatenate(
-            [q_subset] + [eef_x_pos] + [eef_xd_vel] + [finger_distance] + [goal.reshape(-1)]
+            [q_subset]
+            + [eef_x_pos]
+            + [eef_xd_vel]
+            + [finger_distance]
+            + [is_held.astype(jnp.float32)[None]]
+            + [goal.reshape(-1)]
         )
 
     def _get_arm_angles(self, pipeline_state: base.State) -> jax.Array:
@@ -129,4 +149,7 @@ class ArmBinpickHard(ArmEnvs):
             # Binpick must lift the cube out of the blue bin, where it spawns at z ~ 0.07
             "train/cube_height": jnp.mean(cube[:, 2]),
             "train/gripper_closed": jnp.mean(obs[:, 16] < 0.04),
+            "train/held": jnp.mean(state.metrics["held"]),
+            "train/dropped": jnp.mean(state.metrics["dropped"]),
+            "train/success_held": jnp.mean(state.metrics["success_held"]),
         }

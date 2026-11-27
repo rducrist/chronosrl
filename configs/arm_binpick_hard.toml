@@ -35,6 +35,8 @@ eval_goal_radius = 0.1  # m, eval and rollout only
 easy_goal_radius = 0.3  # m, success_easy metric
 hard_goal_radius = 0.03 # m, success_hard metric
 lift_height = 0.15      # m above the sampled cube spawn position
+latch_radius = 0.06     # m, grasp point to cube centre; when the is_held latch activates
+drop_radius = 0.10      # m, grasp point to cube centre; when a drop is assumed
 
 # Arm joint angles (7) and finger offsets (2) at reset, start close to the blue bin
 [environment.spawn]
