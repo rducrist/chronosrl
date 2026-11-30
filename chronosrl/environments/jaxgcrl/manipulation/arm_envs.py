@@ -7,6 +7,7 @@ import os
 from typing import TYPE_CHECKING, Any
 
 import jax
+import numpy as np
 from brax import base
 from brax.envs.base import PipelineEnv, State
 from brax.io import mjcf
@@ -32,6 +33,7 @@ def asset_path(name: str) -> str:
 class ArmEnvs(PipelineEnv):
     """Goal-conditioned arm env; subclasses set the task, observation and goal layout."""
 
+    # region init
     def __init__(self, config: ConfigDict, backend: str = "mjx", **kwargs: Any):
         """``config`` is the ``environment`` section of the experiment config."""
         self.config = config
@@ -39,6 +41,14 @@ class ArmEnvs(PipelineEnv):
         # Configure environment information (e.g. env name, noise scale, observation dimension,
         # goal indices) and load XML
         self._set_environment_attributes()
+        bank = self.config.get("spawn", {}).get("bank", "")
+        self.use_bank = bool(bank)
+        if self.use_bank:
+            data = np.load(asset_path(bank))  # numpy is fine here, outside traced code
+            self.bank_q = jnp.asarray(data["q"])
+            self.bank_target = jnp.asarray(data["target"])
+            self.bank_size = len(data["q"])
+            self.bank_family = jnp.asarray(data["family"])
         xml_path = self._get_xml_path()
         mj_model = mjcf.load_mjmodel(xml_path)
 
@@ -89,35 +99,55 @@ class ArmEnvs(PipelineEnv):
         return brax_mjx.State(q=data.qpos, qd=data.qvel, x=x, xd=xd, contact=None, **data.__dict__)
 
     # region Reset
-    def reset(self, rng: jax.Array) -> State:
-        """Start an episode: noisy arm and cube spawn, (K, 3) cube waypoints. K = 1 for push."""
-        rng, state_key, goal_key = jax.random.split(rng, 3)
-        pipeline_state = self.pipeline_init(*self._get_initial_state(state_key))
-        goal = self._get_initial_goal(pipeline_state, goal_key)
+    def _new_episode(
+        self, rng: jax.Array, pipeline_state: base.State, goal: jax.Array, config_idx: jax.Array
+    ) -> State:
+        """First state of an episode with ``goal``; ``config_idx`` is its bank row."""
         pipeline_state = self._update_goal_visualization(pipeline_state, goal)
         zero = jnp.zeros(())
-
         is_held = jnp.zeros((), bool)
-
         return State(
             pipeline_state=pipeline_state,
             obs=self._get_obs(pipeline_state, goal, is_held),
             reward=zero,
             done=zero,
             metrics={
-                "success": zero, "success_easy": zero, "success_hard": zero,
-                "held": zero, "dropped": zero, "success_held": zero,
+                "success": zero,
+                "success_easy": zero,
+                "success_hard": zero,
+                "held": zero,
+                "dropped": zero,
+                "success_held": zero,
+                "ended": zero,
+                "episode_success": zero,  # read by the SGS wrapper
             },
             info={
-                "rng": rng,  # split on every step for the autoreset
-                "seed": jnp.zeros((), jnp.int32),  # episode id, read by relabeling
+                "rng": rng,
+                "seed": jnp.zeros((), jnp.int32),
                 "steps": jnp.zeros((), jnp.int32),
                 "truncation": zero,
                 "goal": goal,
                 "goal_progress": jnp.zeros((), jnp.int32),
                 "is_held": is_held,
+                "config": config_idx,  # bank row of this episode
+                "next_config": config_idx,  # bank row of the next episode, set by the SGS wrapper
+                "ended_config": config_idx,  # bank row of the episode that just ended
+                "ep_success": jnp.zeros((), bool),  # success at any step so far
             },
         )
+
+    def reset(self, rng: jax.Array) -> State:
+        """Start an episode: noisy arm and cube spawn, (K, 3) cube waypoints. K = 1 for push."""
+        rng, state_key, goal_key = jax.random.split(rng, 3)
+        pipeline_state = self.pipeline_init(*self._get_initial_state(state_key))
+        goal = self._get_initial_goal(pipeline_state, goal_key)
+        return self._new_episode(rng, pipeline_state, goal, jnp.zeros((), jnp.int32))
+
+    def reset_config(self, rng: jax.Array, idx: jax.Array) -> State:
+        """Start an episode from a bank row idx at rest."""
+        pipeline_state = self.pipeline_init(self.bank_q[idx], jnp.zeros(self.sys.qd_size()))
+        goal = self.bank_target[idx][None]
+        return self._new_episode(rng, pipeline_state, goal, idx)
 
     # region Step
     def step(self, state: State, action: jax.Array) -> State:
@@ -154,7 +184,17 @@ class ArmEnvs(PipelineEnv):
         steps = state.info["steps"] + 1
         truncated = steps >= self.episode_length
         ended = truncated | dropped
-        fresh = self.reset(reset_key)
+
+        ep_success = state.info["ep_success"] | (metrics["success"] > 0)
+        metrics = {
+            **metrics,
+            "ended": ended.astype(jnp.float32),
+            "episode_success": (ep_success & ended).astype(jnp.float32),
+        }
+        if self.use_bank:
+            fresh = self.reset_config(reset_key, state.info["next_config"])
+        else:
+            fresh = self.reset(reset_key)
 
         def where(new: jax.Array, old: jax.Array) -> jax.Array:
             return jnp.where(ended, new, old)
@@ -184,6 +224,10 @@ class ArmEnvs(PipelineEnv):
                 "goal": goal,
                 "goal_progress": jnp.where(ended, 0, progress),
                 "is_held": is_held,
+                "config": jnp.where(ended, state.info["next_config"], state.info["config"]),
+                "next_config": state.info["next_config"],
+                "ended_config": state.info["config"],  # valid where metrics["ended"] == 1
+                "ep_success": ep_success & ~ended,
             },
         )
 
@@ -311,7 +355,9 @@ class ArmEnvs(PipelineEnv):
     def _update_goal_visualization(self, pipeline_state: base.State, goal: jax.Array) -> base.State:
         raise NotImplementedError
 
-    def _get_obs(self, pipeline_state: base.State, goal: jax.Array, is_held: jax.Array) -> jax.Array:
+    def _get_obs(
+        self, pipeline_state: base.State, goal: jax.Array, is_held: jax.Array
+    ) -> jax.Array:
         raise NotImplementedError
 
     def _get_arm_angles(self, pipeline_state: base.State) -> jax.Array:

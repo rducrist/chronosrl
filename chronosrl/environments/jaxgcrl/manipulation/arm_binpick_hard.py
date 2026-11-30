@@ -1,6 +1,6 @@
 """Binpick-Hard: Lift a cube from the blue bin, then move it to a random location in the red bin.
 
-- Observation space: 17-dim obs + two 3D cube-position goals.
+- Observation space: 18-dim obs + one 3D cube-position goal.
 - Action space:      5-dim, each element in [-1, 1], corresponding to target angles for joints
                      1, 2, 4, 6, and finger closedness.
 
@@ -16,7 +16,7 @@ from chronosrl.environments.jaxgcrl.manipulation.arm_envs import ArmEnvs, asset_
 
 
 class ArmBinpickHard(ArmEnvs):
-    """Binpick-hard task: lift waypoint above the spawn, then a goal in the red bin."""
+    """Binpick-hard task: move the cube from the blue bin to a goal in the red bin."""
 
     def _get_xml_path(self) -> str:
         return asset_path("panda_binpick_hard.xml")
@@ -34,8 +34,7 @@ class ArmBinpickHard(ArmEnvs):
         self.goal_indices = (0, 3)  # Cube position
         self.goal_radius = self.config.task.goal_radius  # Cube position
         self.state_dim = 18
-        self.nr_waypoints = 2
-        self.lift_height = self.config.task.lift_height
+        self.nr_waypoints = 1
         self.latch_radius = self.config.task.latch_radius
         self.drop_radius = self.config.task.drop_radius
 
@@ -65,8 +64,7 @@ class ArmBinpickHard(ArmEnvs):
         cube_goal_pos = jnp.array(self.config.goal.pos) + jnp.array(
             [self.goal_noise_scale, self.goal_noise_scale, 0]
         ) * jax.random.uniform(subkey, [3], minval=-1)
-        lift_goal = pipeline_state.q[:3].at[2].add(self.lift_height)
-        return jnp.stack([lift_goal, cube_goal_pos])
+        return cube_goal_pos[None]
 
     def _update_goal_visualization(self, pipeline_state: base.State, goal: jax.Array) -> base.State:
         goal_pos = goal.reshape(-1)[:3]
@@ -87,7 +85,9 @@ class ArmBinpickHard(ArmEnvs):
         is_held = was_held | (dist < self.latch_radius)
         return is_held, is_held & (dist > self.drop_radius)
 
-    def _get_obs(self, pipeline_state: base.State, goal: jax.Array, is_held: jax.Array) -> jax.Array:
+    def _get_obs(
+        self, pipeline_state: base.State, goal: jax.Array, is_held: jax.Array
+    ) -> jax.Array:
         """Observation of the arm, cube and fingers with the goal appended.
 
         Observation space (18-dim)
@@ -143,7 +143,6 @@ class ArmBinpickHard(ArmEnvs):
             "train/success": jnp.mean(state.metrics["success"]),
             "train/success_hard": jnp.mean(state.metrics["success_hard"]),
             "train/cube_goal_distance": jnp.mean(cube_goal),
-            "train/lift_waypoint_reached": jnp.mean(state.info["goal_progress"] > 0),
             # Is the arm reaching the cube at all? The first thing to improve
             "train/eef_cube_distance": jnp.mean(jnp.linalg.norm(eef - cube, axis=-1)),
             # Binpick must lift the cube out of the blue bin, where it spawns at z ~ 0.07

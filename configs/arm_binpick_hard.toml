@@ -34,12 +34,12 @@ goal_radius = 0.1       # m, cube to goal, training and relabeling
 eval_goal_radius = 0.1  # m, eval and rollout only
 easy_goal_radius = 0.3  # m, success_easy metric
 hard_goal_radius = 0.03 # m, success_hard metric
-lift_height = 0.15      # m above the sampled cube spawn position
 latch_radius = 0.06     # m, grasp point to cube centre; when the is_held latch activates
 drop_radius = 0.10      # m, grasp point to cube centre; when a drop is assumed
 
 # Arm joint angles (7) and finger offsets (2) at reset, start close to the blue bin
 [environment.spawn]
+bank = "binpick_bank.npz" # SGS reset bank in assets/; empty: standard reset only
 arm_q = [1.571, 0.742, 0.0, -1.571, 0.0, 3.054, 1.449, 0.04, 0.04]
 arm_noise = 0.0   # rad / m, uniform half-width on every arm entry
 cube_noise = 0.15 # m, uniform half-width on the cube xy around its xml position
@@ -48,3 +48,10 @@ cube_noise = 0.15 # m, uniform half-width on the cube xy around its xml position
 [environment.goal]
 pos = [0.3, 0.6, 0.03]
 noise = 0.15 # m, uniform half-width on the goal xy
+
+[environment.sgs]
+history = 16        # outcomes kept per bank row
+t = 0.5             # success rate the kernel favours
+kappa = 1.0         # kernel concentration
+eps = 1e-4
+temperature = 2.0   # larger values give uniform sampling
