@@ -36,6 +36,9 @@ easy_goal_radius = 0.3  # m, success_easy metric
 hard_goal_radius = 0.03 # m, success_hard metric
 latch_radius = 0.06     # m, grasp point to cube centre; when the is_held latch activates
 drop_radius = 0.10      # m, grasp point to cube centre; when a drop is assumed
+drop_termination = true # end the episode on a drop
+airborne_termination = false # end the episode when the cube is above airborne_height ungripped
+airborne_height = 0.10  # m, cube centre; the bin walls are 0.066 high
 
 # Arm joint angles (7) and finger offsets (2) at reset, start close to the blue bin
 [environment.spawn]

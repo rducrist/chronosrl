@@ -37,6 +37,9 @@ class ArmBinpickHard(ArmEnvs):
         self.nr_waypoints = 1
         self.latch_radius = self.config.task.latch_radius
         self.drop_radius = self.config.task.drop_radius
+        self.drop_termination = self.config.task.get("drop_termination", True)
+        self.airborne_termination = self.config.task.get("airborne_termination", False)
+        self.airborne_height = self.config.task.get("airborne_height", 0.10)
 
         self.arm_noise_scale = self.config.spawn.arm_noise
         self.cube_noise_scale = self.config.spawn.cube_noise
@@ -84,6 +87,21 @@ class ArmBinpickHard(ArmEnvs):
         dist = jnp.linalg.norm(pipeline_state.site_xpos[0] - pipeline_state.q[:3])
         is_held = was_held | (dist < self.latch_radius)
         return is_held, is_held & (dist > self.drop_radius)
+
+    def _airborne(self, pipeline_state: base.State) -> jax.Array:
+        """The cube centre is above airborne_height (clear of the bin walls) without a grip.
+
+        A grip is the fingers stopped by the cube (gap 4.5-7.5 cm; closed on nothing is under 2 cm,
+        open is 8 cm) with the grasp point within 7 cm of the cube centre. The cube only gets over
+        a wall ungripped when it is kicked or thrown, so this ends those episodes; a cube released
+        from just above the target still lands within the goal radius.
+        """
+        cube = pipeline_state.q[:3]
+        grasp = jnp.linalg.norm(pipeline_state.site_xpos[0] - cube)
+        left_finger, right_finger = pipeline_state.x.pos[9], pipeline_state.x.pos[10]
+        finger_gap = jnp.linalg.norm(right_finger - left_finger)
+        gripped = (finger_gap > 0.045) & (finger_gap < 0.075) & (grasp < 0.07)
+        return self.airborne_termination & (cube[2] > self.airborne_height) & ~gripped
 
     def _get_obs(
         self, pipeline_state: base.State, goal: jax.Array, is_held: jax.Array
@@ -150,5 +168,6 @@ class ArmBinpickHard(ArmEnvs):
             "train/gripper_closed": jnp.mean(obs[:, 16] < 0.04),
             "train/held": jnp.mean(state.metrics["held"]),
             "train/dropped": jnp.mean(state.metrics["dropped"]),
+            "train/airborne": jnp.mean(state.metrics["airborne"]),
             "train/success_held": jnp.mean(state.metrics["success_held"]),
         }

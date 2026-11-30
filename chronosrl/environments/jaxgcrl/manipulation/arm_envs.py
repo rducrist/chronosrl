@@ -40,6 +40,7 @@ class ArmEnvs(PipelineEnv):
         self.nr_waypoints = 1
         # Configure environment information (e.g. env name, noise scale, observation dimension,
         # goal indices) and load XML
+        self.drop_termination = True  # subclasses may turn it off; only binpick drops
         self._set_environment_attributes()
         bank = self.config.get("spawn", {}).get("bank", "")
         self.use_bank = bool(bank)
@@ -117,6 +118,7 @@ class ArmEnvs(PipelineEnv):
                 "success_hard": zero,
                 "held": zero,
                 "dropped": zero,
+                "airborne": zero,
                 "success_held": zero,
                 "ended": zero,
                 "episode_success": zero,  # read by the SGS wrapper
@@ -162,6 +164,7 @@ class ArmEnvs(PipelineEnv):
         pipeline_state = self.pipeline_step(state.pipeline_state, ctrl)
         cube = pipeline_state.q[:3]
         is_held, dropped = self._grip_state(pipeline_state, state.info["is_held"])
+        airborne = self._airborne(pipeline_state)
 
         # 2. Pop the first waypoint once the cube reaches it, padding with the last one.
         goal, progress = state.info["goal"], state.info["goal_progress"]
@@ -177,13 +180,15 @@ class ArmEnvs(PipelineEnv):
             **metrics,
             "held": is_held.astype(jnp.float32),
             "dropped": dropped.astype(jnp.float32),
+            "airborne": airborne.astype(jnp.float32),
             "success_held": metrics["success"] * is_held,
         }
 
         # 4. Autoreset the episodes that ended: timeout (truncation) or a drop (termination)
         steps = state.info["steps"] + 1
         truncated = steps >= self.episode_length
-        ended = truncated | dropped
+        terminated = (dropped & self.drop_termination) | airborne
+        ended = truncated | terminated
 
         ep_success = state.info["ep_success"] | (metrics["success"] > 0)
         metrics = {
@@ -220,7 +225,7 @@ class ArmEnvs(PipelineEnv):
                 "seed": state.info["seed"] + ended,
                 "steps": jnp.where(ended, 0, steps),
                 # A drop on the last step is a termination, not a timeout
-                "truncation": (truncated & ~dropped).astype(jnp.float32),
+                "truncation": (truncated & ~terminated).astype(jnp.float32),
                 "goal": goal,
                 "goal_progress": jnp.where(ended, 0, progress),
                 "is_held": is_held,
@@ -320,6 +325,10 @@ class ArmEnvs(PipelineEnv):
             converted_action = arm_action
 
         return converted_action
+
+    def _airborne(self, pipeline_state: base.State) -> jax.Array:
+        """Whether the cube is in the air without a grip, which ends the episode. Only binpick."""
+        return jnp.zeros((), bool)
 
     def _grip_state(
         self, pipeline_state: base.State, was_held: jax.Array

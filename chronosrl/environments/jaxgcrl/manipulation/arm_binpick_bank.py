@@ -1,9 +1,18 @@
 """Builds the SGS reset bank of start configurations for arm_binpick_hard.
 
-Families: eval (the standard reset), reaching (hand anywhere above the bins, cube in the blue bin),
-stable_grasp (cube between the open fingers on the path between the bins), near_goal (cube between
-the open fingers above the red bin, 0.1-0.3 m from its target). Saved as an .npz of q, target and
-family rows.
+Families: eval (the standard reset), reaching, stable_grasp (cube between the fingers on the path
+between the bins), near_goal (cube between the fingers above the red bin, 0.1-0.3 m from its
+target). Saved as an .npz of q, target and family rows.
+
+--style away: reaching has the hand above the blue bin, clear of the cube, and the fingers of the
+held families are open (the first bank). --style paper: reaching is OmniReset's (arXiv 2610.12465,
+App. A.2), the cube anywhere in the workspace between the fingers, down to just above the floor,
+and every held family has a random finger aperture from touching the cube to open.
+
+--ground appends families with the cube at rest on the blue-bin floor at its standard spawn xy,
+turned to face the fingers, and the grasp site straight above its centre: ground_grasp (pads
+around the cube), ground_range (pads around the cube up to 9 cm above its top) or both
+ground_grasp and above (hand open, 2-9 cm above the top).
 """
 
 import argparse
@@ -28,6 +37,19 @@ STABLE_BOX = (jnp.array([-0.45, 0.45, 0.12]), jnp.array([0.45, 0.75, 0.30]))  # 
 NEAR_BOX = (jnp.array([0.15, 0.45, 0.06]), jnp.array([0.45, 0.75, 0.25]))  # red bin interior
 NEAR_DIST = (0.1, 0.3)  # m, horizontal cube-target distance for near_goal
 REACH_CLEAR = 0.12  # m, grasp site to cube for reaching
+# Paper reaching: both bins and the gap between them. Low starts only inside the bins, so the cube
+# does not start inside a bin wall; z >= 0.05 keeps the fingertips (4 cm below the grasp site) off
+# the floor.
+PAPER_REACH_BOX = (jnp.array([-0.45, 0.45, 0.05]), jnp.array([0.45, 0.75, 0.25]))
+WALL_GAP_X, WALL_CLEAR_Z = 0.15, 0.12  # |x| < 0.15 is between the bins, needs z above the walls
+OPEN_GAP = (0.04, 0.04)  # finger offset range of held families: open
+PAPER_GAP = (0.0295, 0.04)  # touching the 6 cm cube to open
+REST_Z = 0.03  # cube centre at rest on the floor
+# Grasp-site height ranges; the cube top is at 0.06, the fingertips 4 cm below the site
+GROUND_H = {"ground_grasp": (0.045, 0.06), "ground_range": (0.045, 0.15), "above": (0.08, 0.15)}
+GROUND_GAP = {"ground_grasp": PAPER_GAP, "ground_range": PAPER_GAP, "above": OPEN_GAP}
+GROUND = {"grasp": ("ground_grasp",), "range": ("ground_range",), "both": ("ground_grasp", "above")}
+MAX_START_MOVE = 0.005  # m the cube may move in one held-still step: fingers not inside it
 
 # region IK
 ACT = 14 + jnp.array([0, 1, 3, 5])  # joints 1, 2, 4, 6 in q
@@ -106,16 +128,53 @@ def make_reaching(
     }
 
 
-def make_held(env: ArmBinpickHard, ik: Callable, q0: jax.Array, key: jax.Array, box: tuple) -> dict:
-    """Grasp site at a box point, cube centred between the open fingers, aligned with the hand."""
+def make_held(
+    env: ArmBinpickHard,
+    ik: Callable,
+    q0: jax.Array,
+    key: jax.Array,
+    box: tuple,
+    gap: tuple = OPEN_GAP,
+) -> dict:
+    """Grasp site at a box point, cube centred between the fingers, aligned with the hand."""
     k_hand, k_goal = jax.random.split(key)
+    k_gap = jax.random.fold_in(key, 1)  # leaves the open-finger bank unchanged
     hand = jax.random.uniform(k_hand, (3,), minval=box[0], maxval=box[1])
     j, err, cos_tilt = ik(hand, q0)
-    q = q0.at[ACT].set(j)  # fingers stay open from spawn.arm_q
+    offset = jax.random.uniform(k_gap, (), minval=gap[0], maxval=gap[1])
+    q = q0.at[ACT].set(j).at[21:23].set(offset)
     ps = env.pipeline_init(q, jnp.zeros(env.sys.qd_size()))  # forward kinematics only
     quat = jnp.roll(Rotation.from_matrix(ps.site_xmat[0].reshape(3, 3)).as_quat(), 1)  # wxyz
     q = q.at[0:3].set(ps.site_xpos[0]).at[3:7].set(quat)
     return {"q": q, "target": sample_target(env, k_goal), "err": err, "cos_tilt": cos_tilt}
+
+
+def make_ground(
+    env: ArmBinpickHard, ik: Callable, q0: jax.Array, key: jax.Array, h: tuple, gap: tuple
+) -> dict:
+    """Cube at rest at its standard spawn xy, faces turned to the fingers; site above its centre."""
+    k_state, k_h, k_goal = jax.random.split(key, 3)
+    k_gap = jax.random.fold_in(key, 1)
+    cube = env._get_initial_state(k_state)[0][:3].at[2].set(REST_Z)
+    site = cube.at[2].set(jax.random.uniform(k_h, (), minval=h[0], maxval=h[1]))
+    j, err, cos_tilt = ik(site, q0)
+    offset = jax.random.uniform(k_gap, (), minval=gap[0], maxval=gap[1])
+    q = q0.at[ACT].set(j).at[21:23].set(offset)
+    ps = env.pipeline_init(q, jnp.zeros(env.sys.qd_size()))
+    fingers = ps.x.pos[10] - ps.x.pos[9]
+    yaw = jnp.arctan2(fingers[1], fingers[0])
+    quat = jnp.array([jnp.cos(yaw / 2), 0.0, 0.0, jnp.sin(yaw / 2)])  # wxyz, about z
+    q = q.at[0:3].set(cube).at[3:7].set(quat)
+    # One step with the arm held and the fingers open: a cube that moves started inside a finger
+    ctrl = jnp.concatenate([q[14:21], jnp.full(2, 255.0)])
+    ps = env.pipeline_step(env.pipeline_init(q, jnp.zeros(env.sys.qd_size())), ctrl)
+    return {
+        "q": q,
+        "target": sample_target(env, k_goal),
+        "err": err,
+        "cos_tilt": cos_tilt,
+        "moved": jnp.linalg.norm(ps.q[:3] - cube),
+    }
 
 
 # endregion
@@ -137,6 +196,12 @@ def keep_reaching(o: dict) -> np.ndarray:
     return ik_ok(o) & (o["clear"] > REACH_CLEAR)
 
 
+def keep_paper_reaching(o: dict) -> np.ndarray:
+    """IK ok and the cube not inside a bin wall: low starts only inside the bins."""
+    cube = o["q"][:, :3]
+    return ik_ok(o) & ((np.abs(cube[:, 0]) >= WALL_GAP_X) | (cube[:, 2] >= WALL_CLEAR_Z))
+
+
 def keep_held(o: dict, near: bool) -> np.ndarray:
     """IK ok; for near_goal also the cube within NEAR_DIST of its target."""
     ok = ik_ok(o)
@@ -144,6 +209,11 @@ def keep_held(o: dict, near: bool) -> np.ndarray:
         d = np.linalg.norm(o["q"][:, :2] - o["target"][:, :2], axis=-1)
         ok &= (d > NEAR_DIST[0]) & (d < NEAR_DIST[1])
     return ok
+
+
+def keep_ground(o: dict) -> np.ndarray:
+    """IK ok and the cube not pushed by the start pose."""
+    return ik_ok(o) & (o["moved"] < MAX_START_MOVE)
 
 
 # endregion
@@ -171,6 +241,8 @@ def main():
     parser.add_argument("--per_family", type=int, default=750)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--out", default="binpick_bank.npz")
+    parser.add_argument("--style", choices=("away", "paper"), default="away")
+    parser.add_argument("--ground", choices=("none", *GROUND), default="none")
     args = parser.parse_args()
 
     with open(args.config, "rb") as f:
@@ -182,21 +254,36 @@ def main():
     q0 = env.sys.init_q.at[14:23].set(jnp.array(cfg.spawn.arm_q))
     ik = make_ik(env)
 
+    paper = args.style == "paper"
+    gap = PAPER_GAP if paper else OPEN_GAP
+    if paper:
+        reaching = (lambda k: make_held(env, ik, q0, k, PAPER_REACH_BOX, gap), keep_paper_reaching)
+    else:
+        reaching = (lambda k: make_reaching(env, ik, q0, k, REACH_BOX), keep_reaching)
     makers = {
         "eval": (lambda k: make_eval(env, k), keep_eval),
-        "reaching": (lambda k: make_reaching(env, ik, q0, k, REACH_BOX), keep_reaching),
+        "reaching": reaching,
         "stable_grasp": (
-            lambda k: make_held(env, ik, q0, k, STABLE_BOX),
+            lambda k: make_held(env, ik, q0, k, STABLE_BOX, gap),
             lambda o: keep_held(o, near=False),
         ),
         "near_goal": (
-            lambda k: make_held(env, ik, q0, k, NEAR_BOX),
+            lambda k: make_held(env, ik, q0, k, NEAR_BOX, gap),
             lambda o: keep_held(o, near=True),
         ),
     }
-    keys = jax.random.split(jax.random.PRNGKey(args.seed), len(FAMILIES))
+    names = FAMILIES
+    keys = list(jax.random.split(jax.random.PRNGKey(args.seed), len(FAMILIES)))
+    for name in GROUND.get(args.ground, ()):
+        makers[name] = (
+            lambda k, h=GROUND_H[name], g=GROUND_GAP[name]: make_ground(env, ik, q0, k, h, g),
+            keep_ground,
+        )
+        # fold_in leaves the keys, so the rows, of the first four families unchanged
+        keys.append(jax.random.fold_in(jax.random.PRNGKey(args.seed), 100 + len(names)))
+        names = (*names, name)
     qs, targets, families = [], [], []
-    for i, (name, key) in enumerate(zip(FAMILIES, keys)):
+    for i, (name, key) in enumerate(zip(names, keys)):
         print(name, flush=True)
         q, target = collect(*makers[name], key, args.per_family)
         qs.append(q)
@@ -208,7 +295,7 @@ def main():
         q=np.concatenate(qs).astype(np.float32),
         target=np.concatenate(targets).astype(np.float32),
         family=np.concatenate(families).astype(np.int32),
-        family_names=np.array(FAMILIES),
+        family_names=np.array(names),
     )
     print(f"saved {sum(len(q) for q in qs)} configs to {args.out}")
 
