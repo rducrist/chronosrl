@@ -36,13 +36,13 @@ easy_goal_radius = 0.3  # m, success_easy metric
 hard_goal_radius = 0.03 # m, success_hard metric
 latch_radius = 0.06     # m, grasp point to cube centre; when the is_held latch activates
 drop_radius = 0.10      # m, grasp point to cube centre; when a drop is assumed
-drop_termination = true # end the episode on a drop
+drop_termination = false # end the episode on a drop
 airborne_termination = false # end the episode when the cube is above airborne_height ungripped
 airborne_height = 0.10  # m, cube centre; the bin walls are 0.066 high
 
 # Arm joint angles (7) and finger offsets (2) at reset, start close to the blue bin
 [environment.spawn]
-bank = "binpick_bank.npz" # SGS reset bank in assets/; empty: standard reset only
+bank = "binpick_bank_ground_both.npz" # SGS reset bank in assets/; empty: standard reset only
 arm_q = [1.571, 0.742, 0.0, -1.571, 0.0, 3.054, 1.449, 0.04, 0.04]
 arm_noise = 0.0   # rad / m, uniform half-width on every arm entry
 cube_noise = 0.15 # m, uniform half-width on the cube xy around its xml position
