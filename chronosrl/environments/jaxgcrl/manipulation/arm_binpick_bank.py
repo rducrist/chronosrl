@@ -24,9 +24,9 @@ import jax.numpy as jnp
 import numpy as np
 from jax.scipy.spatial.transform import Rotation
 from ml_collections import ConfigDict
-from mujoco import mjx
 
 from chronosrl.environments.jaxgcrl.manipulation.arm_binpick_hard import ArmBinpickHard
+from chronosrl.environments.jaxgcrl.manipulation.ik_controller import ACT, make_ik
 
 CHUNK = 4096  # candidates per vmapped batch
 FAMILIES = ("eval", "reaching", "stable_grasp", "near_goal")
@@ -51,49 +51,9 @@ GROUND_GAP = {"ground_grasp": PAPER_GAP, "ground_range": PAPER_GAP, "above": OPE
 GROUND = {"grasp": ("ground_grasp",), "range": ("ground_range",), "both": ("ground_grasp", "above")}
 MAX_START_MOVE = 0.005  # m the cube may move in one held-still step: fingers not inside it
 
-# region IK
-ACT = 14 + jnp.array([0, 1, 3, 5])  # joints 1, 2, 4, 6 in q
-LO = jnp.array([0.3491, 0.0, -3.0718, 2.3562])
-HI = jnp.array([2.7925, 1.48353, -0.0698, 3.7525])
-DOWN = jnp.array([0.0, 0.0, -1.0])
-W_TILT = 0.02  # m of position error worth one unit of tilt error; position comes first
+# region IK filters
 MAX_TILT = np.deg2rad(45.0)  # from pointing down; the spawn is at 42 deg
 MAX_IK_ERR = 0.005  # m
-
-
-def make_ik(env: ArmBinpickHard) -> Callable:
-    """IK on a kinematics-only JAX copy of the env's model, which is differentiable."""
-    kin_model = mjx.put_model(env._mj_model, impl="jax")
-    kin_data = mjx.make_data(env._mj_model, impl="jax")
-
-    def fk(j: jax.Array, q0: jax.Array) -> tuple[jax.Array, jax.Array]:
-        """Grasp-site position and approach direction (hand z axis) for the 4 actuated joints."""
-        d = mjx.kinematics(kin_model, kin_data.replace(qpos=q0.at[ACT].set(j)))
-        return d.site_xpos[0], d.site_xmat[0][:, 2]
-
-    def residual(j: jax.Array, target: jax.Array, q0: jax.Array) -> jax.Array:
-        pos, approach = fk(j, q0)
-        return jnp.concatenate([pos - target, W_TILT * (approach - DOWN)])
-
-    def ik(
-        target: jax.Array, q0: jax.Array, n_iter: int = 50, damping: float = 1e-2
-    ) -> tuple[jax.Array, jax.Array, jax.Array]:
-        """Damped LS from the spawn pose in q0, with joint 1 aimed at the target."""
-        j0 = q0[ACT].at[0].set(jnp.arctan2(target[1], target[0]))
-
-        def step(_: int, j: jax.Array) -> jax.Array:
-            r = residual(j, target, q0)
-            jac = jax.jacfwd(residual)(j, target, q0)
-            dj = jnp.linalg.solve(jac.T @ jac + damping * jnp.eye(4), jac.T @ r)
-            return jnp.clip(j - dj, LO, HI)
-
-        j = jax.lax.fori_loop(0, n_iter, step, j0)
-        pos, approach = fk(j, q0)
-        return j, jnp.linalg.norm(pos - target), approach @ DOWN
-
-    return ik
-
-
 # endregion
 
 

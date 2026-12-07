@@ -1,6 +1,7 @@
 """Roll out saved policies: Crazyflow native viewer, pendulum animation or JaxGCRL HTML playback.
 
 python -m chronosrl.rollout --run runs/crazyflow_position/srl
+python -m chronosrl.rollout --ik --seed 0   # arm_binpick_hard with the IK controller
 """
 
 import argparse
@@ -471,6 +472,17 @@ def main():
         default=Path(__file__).resolve().parents[2] / "survival-reinforcement-learning",
         help="Original SRL repository (needed for args.pkl checkpoints)",
     )
+    parser.add_argument(
+        "--ik",
+        action="store_true",
+        help="arm_binpick_hard: roll out the IK controller instead of a checkpoint (env: --config)",
+    )
+    parser.add_argument(
+        "--config",
+        type=Path,
+        default=Path("configs/arm_binpick_hard.toml"),
+        help="--ik: experiment config whose [environment] section builds the env",
+    )
     args = parser.parse_args()
     if args.steps < 1:
         parser.error("--steps must be positive")
@@ -478,6 +490,9 @@ def main():
         parser.error("--episodes must be positive")
     if not np.isfinite(args.fps) or args.fps <= 0:
         parser.error("--fps must be finite and positive")
+    if args.ik:
+        rollout_ik(args)
+        return
     try:
         run, config, checkpoint, original_config = load_run(args.run, args.epoch)
     except (FileNotFoundError, ImportError) as error:
@@ -499,8 +514,6 @@ def main():
             parser.error("Pendulum playback requires a native pendulum checkpoint")
         rollout_pendulum(args, run, config, checkpoint)
         return
-    from brax.io import html
-
     # Apply the project's Brax/MuJoCo compatibility setup for benchmark checkpoints.
     environment_module = get_environment(name)
     if original_config is not None:
@@ -539,10 +552,37 @@ def main():
         policy = Policy(env.action_size * chunk_length, algorithm["width"], algorithm["depth"])
         params = checkpoint["policy"]
         policy_observation = env.policy_observation
+    act = jax.jit(lambda obs: jnp.tanh(policy.apply(params, policy_observation(obs))[0]))
+    output = args.output or run / f"rollout{epoch_suffix(args)}_seed{args.seed}.html"
+    rollout_jaxgcrl(args, env, name, act, chunk_length, str(run), output)
+
+
+# region JaxGCRL
+def rollout_jaxgcrl(
+    args: argparse.Namespace,
+    env: Any,
+    name: str,
+    act: Callable[[jax.Array], jax.Array],
+    chunk_length: int,
+    label: str,
+    output: Path,
+) -> None:
+    """Roll out one JaxGCRL episode with ``act`` (obs to a flat action chunk), save HTML playback.
+
+    Args:
+        args: Parsed command-line arguments of `main`.
+        env: Unbatched JaxGCRL env.
+        name: Environment name, saved with the metrics.
+        act: Deterministic policy, obs to a flat chunk of ``chunk_length`` actions.
+        chunk_length: Actions per policy query, executed open-loop.
+        label: What is rolled out (run directory or controller), saved with the metrics.
+        output: HTML viewer path; the metrics go next to it as .json.
+    """
+    from brax.io import html
+
     reset = jax.jit(env.reset)
     step = jax.jit(env.step)
-    act = jax.jit(lambda obs: jnp.tanh(policy.apply(params, policy_observation(obs))[0]))
-    print(f"Rolling out {run.name} ({name}), seed {args.seed}", flush=True)
+    print(f"Rolling out {label} ({name}), seed {args.seed}", flush=True)
     state = reset(jax.random.PRNGKey(args.seed))
     states = [jax.device_get(state.pipeline_state)]
     successes = []
@@ -554,7 +594,6 @@ def main():
         successes.append(float(state.metrics["success"]))
         if bool(state.done):
             break
-    output = args.output or run / f"rollout{epoch_suffix(args)}_seed{args.seed}.html"
     output.parent.mkdir(parents=True, exist_ok=True)
     # The viewer uses the system timestep as the interval between saved rollout frames:
     # system.dt in brax 0.10, system.opt.timestep in brax >= 0.14 (System is an mjx.Model).
@@ -566,7 +605,7 @@ def main():
         viewer_sys = system.replace(opt=system.opt.replace(timestep=float(env.dt)))
     output.write_text(html.render(viewer_sys, states, height="100vh", colab=False))
     metrics = {
-        "run": str(run),
+        "run": label,
         "environment": name,
         "seed": args.seed,
         "steps": len(successes),
@@ -576,6 +615,25 @@ def main():
     output.with_suffix(".json").write_text(json.dumps(metrics, indent=2) + "\n")
     print(json.dumps(metrics, indent=2))
     print(f"Viewer: {output.resolve()}")
+
+
+def rollout_ik(args: argparse.Namespace) -> None:
+    """Roll out the deterministic IK controller on arm_binpick_hard, env from ``args.config``."""
+    import tomllib
+
+    from ml_collections import config_dict
+
+    from chronosrl.environments import jaxgcrl
+    from chronosrl.environments.jaxgcrl.manipulation.ik_controller import make_controller
+
+    with args.config.open("rb") as file:
+        env_config = config_dict.ConfigDict(tomllib.load(file)["environment"])
+    if env_config.name != "arm_binpick_hard":
+        raise ValueError(f"The IK controller drives arm_binpick_hard, not {env_config.name}")
+    env = jaxgcrl.TASKS[env_config.name](jaxgcrl.eval_config(env_config))
+    act = jax.jit(make_controller(env))
+    output = args.output or Path("runs/ik_controller") / f"rollout_seed{args.seed}.html"
+    rollout_jaxgcrl(args, env, env_config.name, act, 1, "ik_controller", output)
 
 
 if __name__ == "__main__":
