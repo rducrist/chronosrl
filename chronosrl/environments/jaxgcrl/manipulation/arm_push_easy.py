@@ -71,8 +71,14 @@ class ArmPushEasy(ArmEnvs):
         updated_pipeline_state = pipeline_state.replace(qpos=updated_q)
         return updated_pipeline_state
 
-    def _get_obs(self, pipeline_state: base.State, goal: jax.Array, is_held: jax.Array) -> jax.Array:
-        """Observation of the arm, cube and fingers with the goal appended.
+    def _get_obs(
+        self,
+        pipeline_state: base.State,
+        goal: jax.Array,
+        is_held: jax.Array,
+        prev_obs: jax.Array | None = None,
+    ) -> jax.Array:
+        """Observation of the arm, cube and fingers with the goal appended; prev_obs is unused.
 
         Observation space (17-dim)
          - q_subset (10-dim): 3-dim cube position, 7-dim joint angles

@@ -33,7 +33,7 @@ class ArmBinpickHard(ArmEnvs):
 
         self.goal_indices = (0, 3)  # Cube position
         self.goal_radius = self.config.task.goal_radius  # Cube position
-        self.state_dim = 18
+        self.state_dim = 19
         self.nr_waypoints = 1
         self.latch_radius = self.config.task.latch_radius
         self.drop_radius = self.config.task.drop_radius
@@ -104,15 +104,21 @@ class ArmBinpickHard(ArmEnvs):
         return self.airborne_termination & (cube[2] > self.airborne_height) & ~gripped
 
     def _get_obs(
-        self, pipeline_state: base.State, goal: jax.Array, is_held: jax.Array
+        self,
+        pipeline_state: base.State,
+        goal: jax.Array,
+        is_held: jax.Array,
+        prev_obs: jax.Array | None = None,
     ) -> jax.Array:
         """Observation of the arm, cube and fingers with the goal appended.
 
-        Observation space (18-dim)
+        Observation space (19-dim)
          - q_subset (10-dim): 3-dim cube position, 7-dim joint angles
          - End-effector (6-dim): position and velocity
          - Fingers (1-dim): finger distance
          - is_held (1-dim): the latch, so the drop termination is Markov in the observation
+         - Finger speed (1-dim): finger distance change since prev_obs over dt (m/s, positive
+           opening), 0 on the first step. A real gripper's width reading gives the same.
         Note q is 23-dim: 7-dim cube position/angle, 7-dim goal marker position/angle, 7-dim joint
         angles, 2-dim finger offset
 
@@ -133,6 +139,8 @@ class ArmBinpickHard(ArmEnvs):
         right_finger_x_pos = pipeline_state.x.pos[right_finger_index]
         # [None] expands dims from 0 to 1
         finger_distance = jnp.linalg.norm(right_finger_x_pos - left_finger_x_pos)[None]
+        prev_distance = finger_distance if prev_obs is None else prev_obs[16:17]
+        finger_speed = (finger_distance - prev_distance) / self.dt
 
         return jnp.concatenate(
             [q_subset]
@@ -140,6 +148,7 @@ class ArmBinpickHard(ArmEnvs):
             + [eef_xd_vel]
             + [finger_distance]
             + [is_held.astype(jnp.float32)[None]]
+            + [finger_speed]
             + [goal.reshape(-1)]
         )
 

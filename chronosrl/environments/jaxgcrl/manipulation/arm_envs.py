@@ -213,10 +213,11 @@ class ArmEnvs(PipelineEnv):
         ).replace(_impl=impl)
         goal = where(fresh.info["goal"], goal)
         is_held = jnp.where(ended, False, is_held)
+        prev_obs = where(fresh.obs, state.obs)  # a fresh episode has no previous step
 
         return state.replace(
             pipeline_state=pipeline_state,
-            obs=self._get_obs(pipeline_state, goal, is_held),
+            obs=self._get_obs(pipeline_state, goal, is_held, prev_obs),
             reward=jnp.zeros(()),  # the trainer reads this as a cost; none here
             done=ended.astype(jnp.float32),
             metrics=metrics,
@@ -365,8 +366,13 @@ class ArmEnvs(PipelineEnv):
         raise NotImplementedError
 
     def _get_obs(
-        self, pipeline_state: base.State, goal: jax.Array, is_held: jax.Array
+        self,
+        pipeline_state: base.State,
+        goal: jax.Array,
+        is_held: jax.Array,
+        prev_obs: jax.Array | None = None,
     ) -> jax.Array:
+        """``prev_obs`` is the previous step's observation, None on the first step."""
         raise NotImplementedError
 
     def _get_arm_angles(self, pipeline_state: base.State) -> jax.Array:
