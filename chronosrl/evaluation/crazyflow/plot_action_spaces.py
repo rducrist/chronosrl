@@ -74,9 +74,11 @@ def main():
     parser.add_argument(
         "--window", type=int, default=5, help="Evals per moving average, odd (1: no smoothing)"
     )
-    parser.add_argument("--out", type=Path, help="Default: action_spaces_<metric>.pdf")
+    parser.add_argument(
+        "--out", type=Path, help="Default: plots/crazyflow/action_spaces_<metric>.pdf"
+    )
     args = parser.parse_args()
-    out = args.out or Path(f"action_spaces_{args.metric.split('/')[-1]}.pdf")
+    out = args.out or Path(f"plots/crazyflow/action_spaces_{args.metric.split('/')[-1]}.pdf")
 
     curves = fetch(args.project, args.group, args.metric)
     # Compare only the seeds that every variant with runs has
