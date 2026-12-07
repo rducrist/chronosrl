@@ -231,8 +231,8 @@
     <pair geom1="cube_geom" geom2="binB3"/>
     <pair geom1="cube_geom" geom2="binB4"/>
     <pair geom1="cube_geom" geom2="hand_geom"/>
-    <pair geom1="cube_geom" geom2="left_finger_geom"/>
-    <pair geom1="cube_geom" geom2="right_finger_geom"/>
+    <pair geom1="cube_geom" geom2="left_finger_geom" solref="0.01 1"/>
+    <pair geom1="cube_geom" geom2="right_finger_geom" solref="0.01 1"/>
       
     <pair geom1="table_geom" geom2="hand_geom"/>
     <pair geom1="table_geom" geom2="left_finger_geom"/>

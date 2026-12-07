@@ -30,8 +30,8 @@ delta = false     # the arm actions target an offset from the current joint angl
 max_delta = 0.5   # with delta: an action of +-1 targets this fraction of the joint range away
 
 [environment.task]
-goal_radius = 0.1       # m, cube to goal, training and relabeling
-eval_goal_radius = 0.1  # m, eval and rollout only
+goal_radius = 0.03      # m, cube to goal, training and relabeling
+eval_goal_radius = 0.03 # m, eval and rollout only
 easy_goal_radius = 0.3  # m, success_easy metric
 hard_goal_radius = 0.03 # m, success_hard metric
 latch_radius = 0.06     # m, grasp point to cube centre; when the is_held latch activates
