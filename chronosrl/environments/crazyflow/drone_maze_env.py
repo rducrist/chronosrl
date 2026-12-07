@@ -54,9 +54,9 @@ class DroneMazeEnv(DroneEnv):
         idx = jnp.clip(idx, 0, jnp.array(self.walls.shape) - 1)
         return self.walls[idx[:, 0], idx[:, 1]]  # (n,) bool
 
-    def terminated(self, data: SimData, task: dict) -> jax.Array:
+    def terminated(self, data: SimData, task: dict, goal: jax.Array) -> jax.Array:
         """Base termination plus hitting a wall."""
-        return super().terminated(data, task) | self.in_wall(data.states.pos[:, 0])
+        return super().terminated(data, task, goal) | self.in_wall(data.states.pos[:, 0])
 
     def evaluation_step_metrics(
         self, pos: jax.Array, vel: jax.Array, goal: jax.Array, task: dict
